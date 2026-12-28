@@ -17,7 +17,6 @@ jobs:
       SCENE: marcos_estrategia_asturias
       CC: clang-20
       BLOOD_CC: clang-20
-      WGPU_HOME: ${{ runner.temp }}/wgpu
     steps:
       - name: Checkout test repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

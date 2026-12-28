@@ -1,0 +1,619 @@
+/// Estrategia de Transicion Energetica Justa - Asturias, variante A cartografica.
+/// Plano tecnico crema: el contorno de Asturias se dibuja como cartografia
+/// institucional, con curvas de nivel, reticula, nodos y flujos energeticos,
+/// telemetria 2026-2035 y los cinco ejes como leyenda de mapa que se activa
+/// por beats. Cierre con la portada reconstruida recta. 960 x 540 puntos,
+/// 1920 x 1080 px a 30 fps, sonido sintetizado sobrio en rejilla de 120 BPM.
+namespace bloodshot.marcos_estrategia_mapa
+
+// Paleta de la portada: azules institucionales, cremas y verdes grisaceos.
+priv const CREAM: ui.Color = ui.Color.srgb(247u8, 240u8, 222u8, 1.0)
+priv const CREAM2: ui.Color = ui.Color.srgb(231u8, 225u8, 206u8, 1.0)
+priv const CREAM3: ui.Color = ui.Color.srgb(217u8, 213u8, 195u8, 1.0)
+priv const INK: ui.Color = ui.Color.srgb(35u8, 52u8, 82u8, 1.0)
+priv const BLUE: ui.Color = ui.Color.srgb(27u8, 104u8, 183u8, 1.0)
+priv const BLUE2: ui.Color = ui.Color.srgb(59u8, 141u8, 199u8, 1.0)
+priv const BLUE3: ui.Color = ui.Color.srgb(43u8, 78u8, 130u8, 1.0)
+priv const BLUE4: ui.Color = ui.Color.srgb(57u8, 116u8, 170u8, 1.0)
+priv const BLUE5: ui.Color = ui.Color.srgb(99u8, 161u8, 190u8, 1.0)
+priv const SAGE: ui.Color = ui.Color.srgb(191u8, 201u8, 189u8, 1.0)
+priv const SAGE2: ui.Color = ui.Color.srgb(177u8, 179u8, 151u8, 1.0)
+priv const LIME: ui.Color = ui.Color.srgb(196u8, 216u8, 128u8, 1.0)
+priv const LIME_DARK: ui.Color = ui.Color.srgb(122u8, 148u8, 72u8, 1.0)
+priv const LIME_LIGHT: ui.Color = ui.Color.srgb(220u8, 232u8, 168u8, 1.0)
+priv const PAPER: ui.Color = ui.Color.srgb(253u8, 252u8, 246u8, 1.0)
+
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+priv fn ease_out(u: f32) -> f32 {
+    let v = 1.0 - u
+    1.0 - v * v * v
+}
+
+/// Text alpha that fades below 0.82 then lands at full ink, so a fading run
+/// never sits in the washed-out band where contrast collapses.
+priv fn snap_alpha(a: f32) -> f32 { if a >= 0.82 { 1.0 } else { a } }
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn poly(mut stage: bloodshot.Stage, pts: [ui.canvas.Pt], ink: ui.Color, alpha: f32) {
+    if alpha > 0.004 {
+        stage.fill_polygon(pts, ink, alpha)
+    }
+}
+
+priv fn quad(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, alpha: f32) {
+    poly(mut stage, [pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)], ink, alpha)
+}
+
+/// Thick segment as a quad, for outline, grid, contours and rules.
+priv fn seg(mut stage: bloodshot.Stage, ax: f32, ay: f32, bx: f32, by: f32, w: f32, ink: ui.Color, alpha: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len > 0.5 && alpha > 0.004 {
+        let px = -dy / len * w * 0.5
+        let py = dx / len * w * 0.5
+        poly(mut stage, [pt(ax + px, ay + py), pt(bx + px, by + py), pt(bx - px, by - py), pt(ax - px, ay - py)], ink, alpha)
+    }
+}
+
+priv fn disc(mut stage: bloodshot.Stage, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32) {
+    if r > 0.25 && alpha > 0.004 {
+        let pts: Vec<ui.canvas.Pt> = []
+        for i in 0..24u32 {
+            let a = i.to_f32() * 6.2831855 / 24.0
+            pts.push(pt(x + std.f32.cos(a) * r, y + std.f32.sin(a) * r))
+        }
+        stage.fill_polygon(pts, ink, alpha)
+    }
+}
+
+/// Ring outline as short segments, for node halos and activation pulses.
+priv fn ring(mut stage: bloodshot.Stage, x: f32, y: f32, r: f32, w: f32, ink: ui.Color, alpha: f32) {
+    for i in 0..32u32 {
+        let a0 = i.to_f32() * 6.2831855 / 32.0
+        let a1 = (i + 1u32).to_f32() * 6.2831855 / 32.0
+        seg(mut stage, x + std.f32.cos(a0) * r, y + std.f32.sin(a0) * r,
+            x + std.f32.cos(a1) * r, y + std.f32.sin(a1) * r, w, ink, alpha)
+    }
+}
+
+priv fn text(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, body: str,
+             x: f32, y: f32, size: f32, ink: ui.Color) {
+    bloodshot.draw_text_spec(mut view, mut stage, key, body,
+        bloodshot.TextSpec { x, y, size_pt: size, face: ui.FACE_MEDIUM, ink })
+}
+
+/// Quadratic arc between two nodes, revealed up to fraction `u`; returns the
+/// point at parameter `u` so a pulse can travel the same curve.
+priv fn arc(mut stage: bloodshot.Stage, a: ui.canvas.Pt, b: ui.canvas.Pt, lift: f32,
+            u: f32, w: f32, ink: ui.Color, alpha: f32) -> ui.canvas.Pt {
+    let cx = (a.x + b.x) * 0.5
+    let cy = (a.y + b.y) * 0.5 - lift
+    let steps = 24u32
+    let shown = (u * steps.to_f32()).to_u32()
+    let prev = a
+    for i in 1..25u32 {
+        let s = i.to_f32() / steps.to_f32()
+        let q = 1.0 - s
+        let p = pt(q * q * a.x + 2.0 * q * s * cx + s * s * b.x,
+                   q * q * a.y + 2.0 * q * s * cy + s * s * b.y)
+        if i <= shown {
+            seg(mut stage, prev.x, prev.y, p.x, p.y, w, ink, alpha)
+        }
+        prev = p
+    }
+    let q = 1.0 - u
+    pt(q * q * a.x + 2.0 * q * u * cx + u * u * b.x,
+       q * q * a.y + 2.0 * q * u * cy + u * u * b.y)
+}
+
+/// One wind turbine: mast, hub and three tapered blades turning with the clock.
+priv fn turbine(mut stage: bloodshot.Stage, x: f32, base_y: f32, hub_y: f32,
+                blade: f32, angle: f32, ink: ui.Color, alpha: f32) {
+    seg(mut stage, x, base_y, x, hub_y, 3.0, ink, alpha)
+    for b in 0..3u32 {
+        let a = angle + b.to_f32() * 2.0943952
+        let tx = x + std.f32.cos(a) * blade
+        let ty = hub_y + std.f32.sin(a) * blade
+        let px = -std.f32.sin(a) * blade * 0.10
+        let py = std.f32.cos(a) * blade * 0.10
+        poly(mut stage, [pt(x + px, hub_y + py), pt(tx, ty), pt(x - px, hub_y - py)], ink, alpha)
+    }
+    disc(mut stage, x, hub_y, 3.2, ink, alpha)
+}
+
+@derive(Copy)
+pub struct Mapa {
+    pub detalle: f32
+    pub principado_w: f32
+    pub faen_w: f32
+}
+
+impl bloodshot.Painter for Mapa {
+    fn draw(r: Mapa, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let sec = bloodshot.secs(t)
+        // Choreography (120 BPM, beat = 0.5 s): plano y reticula (0-1 s),
+        // contorno de Asturias (0.6-3 s, cierra en el beat 6), titulo
+        // (0.5-2.5 s), nodos y flujos (3-7 s), leyenda de ejes en los
+        // beats 8-12 (4-6 s), telemetria 2026-2035 (3-9 s), portada
+        // reconstruida (9-10 s, aterriza en el beat 20) y hold hasta 12 s.
+        let cover = ease_out(bloodshot.ramp(t, bloodshot.ms(9000), bloodshot.ms(1000)))
+        let map_fade = 1.0 - cover
+        let root_st = v.style(ui.Style {})
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.02, bloom_threshold: 0.85, bloom_intensity: 0.04
+                bloom_radius_px: 18.0, vignette: 0.06
+            })
+            stage.bleed_begin(v)
+
+            // ---- Plano tecnico: fondo crema, reticula fina y marco ----
+            quad(mut stage, 0.0, 0.0, 960.0, 540.0, CREAM, 1.0)
+            let grid_a = ease_out(bloodshot.ramp(t, bloodshot.ms(100), bloodshot.ms(600))) * r.detalle
+            for i in 1..24u32 {
+                let x = i.to_f32() * 40.0
+                seg(mut stage, x, 22.0, x, 518.0, 0.8, BLUE4, 0.10 * grid_a * map_fade)
+            }
+            for i in 1..13u32 {
+                let y = 22.0 + i.to_f32() * 41.333
+                seg(mut stage, 22.0, y, 938.0, y, 0.8, BLUE4, 0.10 * grid_a * map_fade)
+            }
+            // Marco del plano con marcas de esquina.
+            let frame_a = 0.45 * grid_a * map_fade
+            seg(mut stage, 22.0, 22.0, 938.0, 22.0, 1.4, INK, frame_a)
+            seg(mut stage, 22.0, 518.0, 938.0, 518.0, 1.4, INK, frame_a)
+            seg(mut stage, 22.0, 22.0, 22.0, 518.0, 1.4, INK, frame_a)
+            seg(mut stage, 938.0, 22.0, 938.0, 518.0, 1.4, INK, frame_a)
+            for i in 0..4u32 {
+                let cx = if i % 2u32 == 0u32 { 22.0 } else { 938.0 }
+                let cy = if i < 2u32 { 22.0 } else { 518.0 }
+                let sx = if i % 2u32 == 0u32 { 1.0 } else { -1.0 }
+                let sy = if i < 2u32 { 1.0 } else { -1.0 }
+                seg(mut stage, cx, cy, cx + sx * 18.0, cy, 3.0, BLUE, 0.8 * grid_a * map_fade)
+                seg(mut stage, cx, cy, cx, cy + sy * 18.0, 3.0, BLUE, 0.8 * grid_a * map_fade)
+            }
+
+            // ---- Mar Cantabrico: lavado azul, tramado y aerogeneradores ----
+            let sea_a = ease_out(bloodshot.ramp(t, bloodshot.ms(200), bloodshot.ms(800)))
+            quad(mut stage, 430.0, 104.0, 482.0, 58.0, BLUE5, 0.28 * sea_a * map_fade)
+            for i in 0..16u32 {
+                let x = 438.0 + i.to_f32() * 30.0
+                seg(mut stage, x, 158.0, x + 18.0, 108.0, 0.9, BLUE4, 0.20 * sea_a * map_fade * r.detalle)
+            }
+            text(mut v, mut stage, "mar", "MAR CANTÁBRICO", 700.0, 112.0, 12.0,
+                bloodshot.with_alpha(BLUE3, snap_alpha(sea_a * map_fade)))
+            turbine(mut stage, 520.0, 152.0, 128.0, 13.0, sec * 1.7, BLUE4, snap_alpha(sea_a * map_fade))
+            turbine(mut stage, 612.0, 152.0, 128.0, 13.0, sec * 2.0 + 1.2, BLUE4, snap_alpha(sea_a * map_fade))
+            turbine(mut stage, 800.0, 152.0, 128.0, 13.0, sec * 1.85 + 2.4, BLUE4, snap_alpha(sea_a * map_fade))
+            text(mut v, mut stage, "plano", "PLANO ENERGÉTICO · ASTURIAS", 430.0, 80.0, 12.0,
+                bloodshot.with_alpha(BLUE3, snap_alpha(sea_a * map_fade)))
+            text(mut v, mut stage, "coord", "43,5° N — 6,0° O", 430.0, 452.0, 11.0,
+                bloodshot.with_alpha(BLUE3, snap_alpha(sea_a * map_fade)))
+            // Flecha de norte y escala grafica.
+            seg(mut stage, 900.0, 128.0, 900.0, 96.0, 1.6, INK, 0.8 * sea_a * map_fade)
+            poly(mut stage, [pt(900.0, 88.0), pt(894.0, 102.0), pt(906.0, 102.0)], INK, snap_alpha(sea_a * map_fade))
+            text(mut v, mut stage, "norte", "N", 894.0, 130.0, 13.0,
+                bloodshot.with_alpha(INK, snap_alpha(sea_a * map_fade)))
+            for i in 0..4u32 {
+                let x = 742.0 + i.to_f32() * 30.0
+                quad(mut stage, x, 446.0, 30.0, 6.0,
+                    if i % 2u32 == 0u32 { INK } else { CREAM2 }, snap_alpha(sea_a * map_fade))
+            }
+            seg(mut stage, 742.0, 446.0, 862.0, 446.0, 1.2, INK, 0.7 * sea_a * map_fade)
+            text(mut v, mut stage, "escala", "0      25      50 km", 742.0, 456.0, 10.0,
+                bloodshot.with_alpha(INK, snap_alpha(sea_a * map_fade)))
+
+            // ---- Asturias: silueta estilizada que se dibuja ----
+            let outline = [
+                pt(452.0, 196.0), pt(480.0, 182.0), pt(514.0, 188.0), pt(544.0, 170.0),
+                pt(574.0, 184.0), pt(612.0, 178.0), pt(650.0, 186.0), pt(688.0, 176.0),
+                pt(726.0, 184.0), pt(764.0, 178.0), pt(802.0, 186.0), pt(842.0, 180.0),
+                pt(880.0, 192.0), pt(904.0, 208.0), pt(892.0, 232.0), pt(900.0, 258.0),
+                pt(876.0, 280.0), pt(884.0, 304.0), pt(852.0, 324.0), pt(826.0, 312.0),
+                pt(800.0, 334.0), pt(766.0, 326.0), pt(736.0, 346.0), pt(702.0, 332.0),
+                pt(668.0, 352.0), pt(632.0, 334.0), pt(596.0, 354.0), pt(562.0, 336.0),
+                pt(526.0, 350.0), pt(496.0, 330.0), pt(468.0, 342.0), pt(452.0, 318.0),
+                pt(460.0, 290.0), pt(446.0, 264.0), pt(458.0, 236.0), pt(446.0, 216.0),
+            ]
+            let fill_a = ease_out(bloodshot.ramp(t, bloodshot.ms(2200), bloodshot.ms(1000)))
+            poly(mut stage, outline,
+                bloodshot.mix_color(CREAM2, SAGE, 0.55), 0.80 * fill_a * map_fade)
+            // Estratos de montana en el sur, dentro de la silueta.
+            poly(mut stage, [pt(470.0, 306.0), pt(545.0, 290.0), pt(625.0, 306.0),
+                pt(705.0, 288.0), pt(790.0, 304.0), pt(860.0, 292.0), pt(850.0, 320.0),
+                pt(800.0, 330.0), pt(736.0, 342.0), pt(668.0, 348.0), pt(596.0, 350.0),
+                pt(526.0, 346.0), pt(472.0, 336.0)],
+                SAGE2, 0.35 * fill_a * map_fade)
+            poly(mut stage, [pt(486.0, 324.0), pt(560.0, 312.0), pt(640.0, 324.0),
+                pt(720.0, 310.0), pt(800.0, 322.0), pt(842.0, 316.0), pt(800.0, 330.0),
+                pt(736.0, 342.0), pt(668.0, 348.0), pt(596.0, 350.0), pt(526.0, 346.0),
+                pt(490.0, 338.0)],
+                LIME_DARK, 0.22 * fill_a * map_fade)
+            // Curvas de nivel onduladas, reveladas por filas.
+            for row in 0..6u32 {
+                let y0 = 222.0 + row.to_f32() * 20.0
+                let x_lo = 470.0 + (row % 2u32).to_f32() * 26.0
+                let x_hi = 884.0 - (row % 3u32).to_f32() * 20.0
+                let row_u = ease_out(bloodshot.ramp(t,
+                    bloodshot.ms(3000u64 + row.to_u64() * 320u64), bloodshot.ms(1100)))
+                let ink = if row % 2u32 == 0u32 { BLUE5 } else { SAGE2 }
+                let prev_x = x_lo
+                let prev_y = y0
+                for i in 1..29u32 {
+                    let s = i.to_f32() / 28.0
+                    let x = lerp(x_lo, x_hi, s)
+                    let y = y0 + std.f32.sin(s * 12.0 + row.to_f32() * 1.7) * 5.0
+                    if s <= row_u {
+                        seg(mut stage, prev_x, prev_y, x, y, 1.1, ink,
+                            0.55 * map_fade * r.detalle)
+                    }
+                    prev_x = x
+                    prev_y = y
+                }
+            }
+            // Rios hacia la costa.
+            let river_a = ease_out(bloodshot.ramp(t, bloodshot.ms(3400), bloodshot.ms(1200)))
+            let rivers: [[f32; 4]; 3] = [[560.0, 332.0, 568.0, 202.0], [700.0, 340.0, 668.0, 198.0],
+                          [820.0, 322.0, 848.0, 210.0]]
+            for i in 0..3u32 {
+                let prev_x = rivers[i][0]
+                let prev_y = rivers[i][1]
+                for j in 1..13u32 {
+                    let s = j.to_f32() / 12.0
+                    let x = lerp(rivers[i][0], rivers[i][2], s)
+                        + std.f32.sin(s * 9.0 + i.to_f32() * 2.0) * 7.0 * (1.0 - s)
+                    let y = lerp(rivers[i][1], rivers[i][3], s)
+                    if s <= river_a {
+                        seg(mut stage, prev_x, prev_y, x, y, 1.6, BLUE2, 0.65 * map_fade)
+                    }
+                    prev_x = x
+                    prev_y = y
+                }
+            }
+            // Trazo del contorno con punta de pluma azul.
+            let draw_u = bloodshot.ramp(t, bloodshot.ms(600), bloodshot.ms(2400))
+            let total = 36.0
+            for i in 0..36u32 {
+                let a = outline[i]
+                let b = outline[(i + 1u32) % 36u32]
+                let seg_u = ui.clamp01(draw_u * total - i.to_f32())
+                if seg_u > 0.0 {
+                    seg(mut stage, a.x, a.y, lerp(a.x, b.x, seg_u), lerp(a.y, b.y, seg_u),
+                        2.6, BLUE3, 0.95 * map_fade)
+                }
+            }
+            let pen_i = (draw_u * total).to_u32()
+            if draw_u < 1.0 && draw_u > 0.0 {
+                let a = outline[pen_i % 36u32]
+                let b = outline[(pen_i + 1u32) % 36u32]
+                let f = draw_u * total - pen_i.to_f32()
+                disc(mut stage, lerp(a.x, b.x, f), lerp(a.y, b.y, f), 4.5, BLUE, map_fade)
+                disc(mut stage, lerp(a.x, b.x, f), lerp(a.y, b.y, f), 2.0, PAPER, map_fade)
+            }
+
+            // ---- Nodos y flujos energeticos ----
+            let nodes = [pt(492.0, 205.0), pt(568.0, 200.0), pt(668.0, 196.0),
+                         pt(848.0, 208.0), pt(638.0, 252.0), pt(688.0, 292.0),
+                         pt(528.0, 308.0)]
+            let names = ["Luarca", "Avilés", "Gijón", "Llanes", "Oviedo", "Langreo", "Cangas"]
+            let flows = [[0u32, 1u32], [1u32, 2u32], [2u32, 3u32], [1u32, 4u32],
+                         [2u32, 4u32], [4u32, 5u32], [4u32, 6u32], [6u32, 5u32],
+                         [2u32, 5u32]]
+            for i in 0..9u32 {
+                let u = ease_out(bloodshot.ramp(t,
+                    bloodshot.ms(3600u64 + i.to_u64() * 260u64), bloodshot.ms(900)))
+                let a = nodes[flows[i][0]]
+                let b = nodes[flows[i][1]]
+                let _ = arc(mut stage, a, b, 20.0, u, 1.7, BLUE, 0.55 * map_fade)
+                if u >= 1.0 {
+                    let travel = sec * 0.14 + i.to_f32() * 0.17
+                    let frac = travel - travel.to_u32().to_f32()
+                    let p = arc(mut stage, a, b, 20.0, frac, 0.0, BLUE, 0.0)
+                    disc(mut stage, p.x, p.y, 3.4, LIME_DARK, 0.9 * map_fade)
+                    disc(mut stage, p.x, p.y, 1.7, PAPER, 0.95 * map_fade)
+                }
+            }
+            for i in 0..7u32 {
+                let on = ease_out(bloodshot.ramp(t,
+                    bloodshot.ms(3000u64 + i.to_u64() * 220u64), bloodshot.ms(500)))
+                let pulse = 0.5 + 0.5 * std.f32.sin(sec * 2.2 + i.to_f32() * 1.9)
+                ring(mut stage, nodes[i].x, nodes[i].y, 8.0 + pulse * 2.5, 1.3,
+                    BLUE2, 0.55 * on * map_fade)
+                disc(mut stage, nodes[i].x, nodes[i].y, 5.0 * on, BLUE, 0.95 * map_fade)
+                disc(mut stage, nodes[i].x, nodes[i].y, 2.2 * on, PAPER, 0.95 * map_fade)
+                let lx = if i == 3u32 { nodes[i].x - 44.0 } else { nodes[i].x + 11.0 }
+                let ly = if i == 2u32 { nodes[i].y - 38.0 } else { nodes[i].y - 7.0 }
+                text(mut v, mut stage, "lugar$i", names[i], lx, ly, 11.5,
+                    bloodshot.with_alpha(INK, snap_alpha(on * map_fade)))
+            }
+            // Contacto: el contorno cierra en el beat 6 y Oviedo enciende la red.
+            let hit = clock().beat_ns(6)
+            let ring_u = bloodshot.ramp(t, hit, bloodshot.ms(1100))
+            if t >= hit {
+                ring(mut stage, 638.0, 252.0, 10.0 + ease_out(ring_u) * 72.0,
+                    2.4 * (1.0 - ring_u) + 0.6, BLUE2, (1.0 - ring_u) * 0.5 * map_fade)
+            }
+
+            // ---- Leyenda de ejes: se activa por beats (8-12) ----
+            let ejes = ["Renovables", "Eficiencia", "Electrificación", "Gases renovables", "Empleo"]
+            let legend_a = ease_out(bloodshot.ramp(t, bloodshot.ms(1600), bloodshot.ms(800)))
+            text(mut v, mut stage, "leyenda", "EJES DE LA ESTRATEGIA", 48.0, 302.0, 11.5,
+                bloodshot.with_alpha(BLUE3, snap_alpha(legend_a * map_fade)))
+            seg(mut stage, 48.0, 320.0, 48.0 + 252.0 * legend_a, 320.0, 1.2, BLUE4,
+                0.6 * map_fade)
+            for i in 0..5u32 {
+                let y = 330.0 + i.to_f32() * 28.0
+                let on = ease_out(bloodshot.ramp(t, clock().beat_ns(8u64 + i.to_u64()),
+                    bloodshot.ms(420)))
+                let a = legend_a * map_fade
+                // Simbolo cartografico de cada eje, hueco hasta activarse.
+                let sx = 60.0
+                let sy = y + 10.0
+                if i == 0u32 {
+                    ring(mut stage, sx, sy, 7.0, 1.8, LIME_DARK, a)
+                    disc(mut stage, sx, sy, 6.4, LIME_DARK, on * a)
+                    disc(mut stage, sx, sy, 2.6, PAPER, on * a)
+                } else if i == 1u32 {
+                    seg(mut stage, sx - 7.0, sy - 7.0, sx + 7.0, sy - 7.0, 1.8, BLUE, a)
+                    seg(mut stage, sx + 7.0, sy - 7.0, sx + 7.0, sy + 7.0, 1.8, BLUE, a)
+                    seg(mut stage, sx + 7.0, sy + 7.0, sx - 7.0, sy + 7.0, 1.8, BLUE, a)
+                    seg(mut stage, sx - 7.0, sy + 7.0, sx - 7.0, sy - 7.0, 1.8, BLUE, a)
+                    quad(mut stage, sx - 6.0, sy - 6.0, 12.0, 12.0, BLUE, on * a)
+                } else if i == 2u32 {
+                    poly(mut stage, [pt(sx, sy - 8.0), pt(sx + 8.0, sy + 7.0),
+                        pt(sx - 8.0, sy + 7.0)], BLUE2, 0.35 * a + 0.65 * on * a)
+                } else if i == 3u32 {
+                    poly(mut stage, [pt(sx, sy - 8.0), pt(sx + 8.0, sy), pt(sx, sy + 8.0),
+                        pt(sx - 8.0, sy)], BLUE5, 0.35 * a + 0.65 * on * a)
+                } else {
+                    for b in 0..3u32 {
+                        let by = sy - 6.0 + b.to_f32() * 6.0
+                        seg(mut stage, sx - 8.0, by, sx + 8.0, by, 2.6, SAGE2,
+                            (0.45 + 0.55 * on) * a)
+                    }
+                }
+                text(mut v, mut stage, "eje$i", ejes[i], 84.0, y, 16.5,
+                    bloodshot.with_alpha(INK, snap_alpha((0.52 + 0.48 * on) * a)))
+                seg(mut stage, 84.0, y + 23.0, 84.0 + 216.0 * on, y + 23.0, 1.6,
+                    LIME_DARK, 0.85 * on * a)
+                // Pulso en el nodo asociado al activarse cada eje.
+                let node_i = [2u32, 1u32, 4u32, 5u32, 6u32][i]
+                let pu = bloodshot.ramp(t, clock().beat_ns(8u64 + i.to_u64()), bloodshot.ms(800))
+                if pu > 0.0 && pu < 1.0 {
+                    ring(mut stage, nodes[node_i].x, nodes[node_i].y,
+                        9.0 + ease_out(pu) * 34.0, 2.0 * (1.0 - pu) + 0.5,
+                        LIME_DARK, (1.0 - pu) * 0.75 * map_fade)
+                }
+            }
+
+            // ---- Telemetria sobria: eje temporal 2026 -> 2035 ----
+            let year_u = bloodshot.ramp(t, bloodshot.ms(3000), bloodshot.ms(6000))
+            let year = 2026u32 + (year_u * 9.999).to_u32()
+            let tele_a = ease_out(bloodshot.ramp(t, bloodshot.ms(1200), bloodshot.ms(800)))
+                * ui.clamp01(1.0 - cover * 1.6)
+            seg(mut stage, 48.0, 490.0, 912.0, 490.0, 1.4, BLUE4, 0.55 * tele_a)
+            seg(mut stage, 48.0, 490.0, 48.0 + 864.0 * year_u, 490.0, 3.0, BLUE, 0.95 * tele_a)
+            for i in 0..10u32 {
+                let x = 48.0 + i.to_f32() * 96.0
+                let done = if year_u * 9.0 >= i.to_f32() { 1.0 } else { 0.35 }
+                seg(mut stage, x, 484.0, x, 496.0, 1.6, BLUE3, done * tele_a)
+                disc(mut stage, x, 490.0, 3.0, BLUE, done * tele_a)
+            }
+            text(mut v, mut stage, "ano-ini", "2026", 48.0, 500.0, 11.5,
+                bloodshot.with_alpha(INK, snap_alpha(tele_a)))
+            text(mut v, mut stage, "ano-fin", "2035", 884.0, 500.0, 11.5,
+                bloodshot.with_alpha(INK, snap_alpha(tele_a)))
+            disc(mut stage, 48.0 + 864.0 * year_u, 490.0, 6.0, LIME_DARK, tele_a)
+            disc(mut stage, 48.0 + 864.0 * year_u, 490.0, 2.8, PAPER, tele_a)
+            // Contador de ano en la esquina del plano.
+            text(mut v, mut stage, "horizonte", "HORIZONTE", 806.0, 34.0, 10.5,
+                bloodshot.with_alpha(BLUE3, snap_alpha(tele_a)))
+            text(mut v, mut stage, "ano", "${year}", 802.0, 46.0, 30.0,
+                bloodshot.with_alpha(INK, snap_alpha(tele_a)))
+            seg(mut stage, 804.0, 82.0, 804.0 + 84.0 * year_u, 82.0, 3.0, LIME_DARK, tele_a)
+
+            // ---- Cierre: la portada reconstruida recta ----
+            // Campo azul institucional sobre el plano y diagonal crema.
+            stage.fill_quad_gradient(pt(0.0, 0.0), pt(960.0, 0.0), pt(960.0, 540.0), pt(0.0, 540.0),
+                BLUE, BLUE, BLUE4, BLUE4, cover)
+            let diag_l = lerp(575.0, 372.0, cover)
+            let diag_r = lerp(575.0, 166.0, cover)
+            poly(mut stage, [pt(0.0, diag_l), pt(960.0, diag_r), pt(960.0, 540.0), pt(0.0, 540.0)],
+                CREAM, cover)
+            seg(mut stage, 0.0, diag_l, 960.0, diag_r, 5.0, LIME, cover)
+            // Montanas por capas en verdes azulados, como la portada.
+            let rise = (1.0 - cover) * 46.0
+            poly(mut stage, [pt(0.0, 540.0), pt(0.0, 402.0 + rise), pt(150.0, 348.0 + rise),
+                pt(300.0, 396.0 + rise), pt(455.0, 336.0 + rise), pt(610.0, 392.0 + rise),
+                pt(760.0, 342.0 + rise), pt(960.0, 398.0 + rise), pt(960.0, 540.0)],
+                ui.Color.srgb(196u8, 220u8, 222u8, 1.0), cover)
+            poly(mut stage, [pt(0.0, 540.0), pt(0.0, 448.0 + rise), pt(170.0, 392.0 + rise),
+                pt(330.0, 440.0 + rise), pt(500.0, 386.0 + rise), pt(665.0, 438.0 + rise),
+                pt(820.0, 394.0 + rise), pt(960.0, 442.0 + rise), pt(960.0, 540.0)],
+                ui.Color.srgb(150u8, 198u8, 200u8, 1.0), cover)
+            poly(mut stage, [pt(0.0, 540.0), pt(0.0, 486.0 + rise), pt(200.0, 438.0 + rise),
+                pt(390.0, 482.0 + rise), pt(575.0, 432.0 + rise), pt(750.0, 480.0 + rise),
+                pt(960.0, 446.0 + rise), pt(960.0, 540.0)],
+                ui.Color.srgb(168u8, 196u8, 110u8, 1.0), cover)
+            // Eco de la red de nodos sobre las colinas, como en la portada.
+            let hill_a = 0.55 * cover
+            seg(mut stage, 180.0, 452.0, 420.0, 408.0, 1.2, PAPER, hill_a)
+            seg(mut stage, 420.0, 408.0, 640.0, 446.0, 1.2, PAPER, hill_a)
+            seg(mut stage, 640.0, 446.0, 850.0, 414.0, 1.2, PAPER, hill_a)
+            disc(mut stage, 180.0, 452.0, 3.2, PAPER, hill_a)
+            disc(mut stage, 420.0, 408.0, 3.2, PAPER, hill_a)
+            disc(mut stage, 640.0, 446.0, 3.2, PAPER, hill_a)
+            disc(mut stage, 850.0, 414.0, 3.2, PAPER, hill_a)
+            // Paneles solares en la colina derecha.
+            for i in 0..4u32 {
+                let x = 636.0 + i.to_f32() * 59.0
+                poly(mut stage, [pt(x + 9.0, 404.0), pt(x + 61.0, 404.0),
+                    pt(x + 52.0, 425.0), pt(x, 425.0)], BLUE, cover)
+                seg(mut stage, x + 30.5, 404.0, x + 26.0, 425.0, 1.2, PAPER, 0.5 * cover)
+            }
+            // Franja de mar con aerogeneradores y pie crema.
+            quad(mut stage, 0.0, 452.0, 960.0, 40.0, BLUE5, cover)
+            for i in 0..14u32 {
+                let wx = 36.0 + i.to_f32() * 66.0 + std.f32.sin(sec * 1.3 + i.to_f32() * 2.1) * 7.0
+                let wy = 464.0 + (i % 2u32).to_f32() * 14.0
+                seg(mut stage, wx, wy, wx + 26.0, wy, 2.0, PAPER, 0.35 * cover)
+            }
+            turbine(mut stage, 150.0, 492.0, 452.0, 26.0, sec * 1.9, PAPER, cover)
+            turbine(mut stage, 300.0, 492.0, 452.0, 26.0, sec * 2.3 + 1.1, PAPER, cover)
+            turbine(mut stage, 450.0, 492.0, 452.0, 26.0, sec * 2.1 + 2.2, PAPER, cover)
+            quad(mut stage, 0.0, 492.0, 960.0, 48.0, CREAM, cover)
+
+            // ---- Tipografia: del plano a la portada ----
+            // Tinta oscura sobre crema y tinta clara sobre azul se cruzan en
+            // dos copias: ninguna pasa por el gris medio sobre fondo medio.
+            // El tamano es constante; solo se desplaza el bloque.
+            // La tinta clara entra atenuada y aterriza a plena tinta cuando
+            // el azul ya es opaco; antes seria blanco lavado sobre azul claro.
+            let cover_text_a = if cover >= 0.95 { 1.0 } else { cover * 0.82 }
+            let label_in = ease_out(bloodshot.ramp(t, bloodshot.ms(200), bloodshot.ms(600)))
+            let label_x = lerp(48.0, 56.0, cover)
+            let label_y = lerp(36.0, 30.0, cover)
+            text(mut v, mut stage, "label", "REVISIÓN 2026 · HORIZONTE 2035",
+                label_x, label_y, 15.0,
+                bloodshot.with_alpha(BLUE3, snap_alpha(label_in * map_fade)))
+            text(mut v, mut stage, "label-cover", "REVISIÓN 2026 · HORIZONTE 2035",
+                label_x, label_y, 15.0,
+                bloodshot.with_alpha(PAPER, label_in * cover_text_a))
+
+            let title_x = lerp(48.0, 56.0, cover)
+            let title_size = 46.0
+            let line_gap = 50.0
+            let title_y = lerp(76.0, 52.0, cover)
+            let lines = ["Estrategia", "de Transición", "Energética Justa"]
+            for i in 0..3u32 {
+                let u = ease_out(bloodshot.ramp(t,
+                    bloodshot.ms(500u64 + i.to_u64() * 500u64), bloodshot.ms(850)))
+                bloodshot.draw_masked_rise(mut v, mut stage, "title$i", lines[i],
+                    title_x, title_y + i.to_f32() * line_gap, title_size, ui.FACE_MEDIUM,
+                    bloodshot.with_alpha(INK, map_fade), u, title_size * 0.85, 0.0)
+                bloodshot.draw_masked_rise(mut v, mut stage, "title-cover$i", lines[i],
+                    title_x, title_y + i.to_f32() * line_gap, title_size, ui.FACE_MEDIUM,
+                    bloodshot.with_alpha(PAPER, cover_text_a), u, title_size * 0.85, 0.0)
+            }
+            let ast_in = ease_out(bloodshot.ramp(t, bloodshot.ms(2000), bloodshot.ms(800)))
+            let ast_y = lerp(234.0, 216.0, cover)
+            bloodshot.draw_masked_rise(mut v, mut stage, "asturias", "Asturias", title_x,
+                ast_y, 34.0, ui.FACE_MEDIUM,
+                bloodshot.with_alpha(BLUE, map_fade), ast_in, 32.0, 0.0)
+            bloodshot.draw_masked_rise(mut v, mut stage, "asturias-cover", "Asturias", title_x,
+                ast_y, 34.0, ui.FACE_MEDIUM,
+                bloodshot.with_alpha(LIME_LIGHT, cover_text_a), ast_in, 32.0, 0.0)
+            let rule_u = ease_out(bloodshot.ramp(t, bloodshot.ms(2400), bloodshot.ms(700)))
+            let rule_y = ast_y + 44.0
+            seg(mut stage, title_x, rule_y, title_x + 150.0 * rule_u, rule_y, 3.0,
+                bloodshot.mix_color(LIME_DARK, LIME, cover), ast_in)
+            // Ejes en linea bajo Asturias, solo en la portada reconstruida.
+            let ejes_a = ui.clamp01((cover - 0.55) / 0.45)
+            text(mut v, mut stage, "ejes-linea-1",
+                "Renovables · Eficiencia · Electrificación",
+                title_x, ast_y + 62.0, 14.0, bloodshot.with_alpha(PAPER, if ejes_a >= 0.95 { 1.0 } else { ejes_a * 0.82 }))
+            text(mut v, mut stage, "ejes-linea-2",
+                "Gases renovables · Empleo",
+                title_x, ast_y + 84.0, 14.0, bloodshot.with_alpha(PAPER, if ejes_a >= 0.95 { 1.0 } else { ejes_a * 0.82 }))
+            // Marcas del pie, texto aproximado.
+            text(mut v, mut stage, "principado", "Principado de Asturias", 56.0, 503.0, 21.0,
+                bloodshot.with_alpha(INK, snap_alpha(ejes_a)))
+            seg(mut stage, 56.0, 500.0, 56.0 + r.principado_w, 500.0, 2.0, BLUE2, cover)
+            text(mut v, mut stage, "faen", "FAEN", 904.0 - r.faen_w, 502.0, 24.0,
+                bloodshot.with_alpha(ui.Color.srgb(20u8, 82u8, 68u8, 1.0), snap_alpha(ejes_a)))
+            stage.bleed_end(v)
+        }
+    }
+}
+
+priv fn build_scene(path: str, detalle: f32) -> bloodshot.Scene<Mapa> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Plano")
+    seq.seek(g.beat_ns(6))
+    let _ = seq.beat("Red")
+    seq.seek(g.beat_ns(8))
+    let _ = seq.beat("Leyenda")
+    seq.seek(g.beat_ns(18))
+    let _ = seq.beat("Portada")
+    seq.seek(g.beat_ns(24))
+    let track = audio.sfx.Track.new(g.beat_ns(24), 48000u32)
+    // Audio sobrio en la misma rejilla: ticks suaves al trazar el titulo,
+    // acorde bajo cuando el contorno cierra (beat 6), pentatonica para los
+    // cinco ejes (beats 8-12) y aterrizaje de la portada en el beat 20.
+    track.add_harmonic_tick(g.beat_s(1), 261.63, -0.3, -19.0)
+    track.add_harmonic_tick(g.beat_s(2), 329.63, -0.15, -19.0)
+    track.add_harmonic_tick(g.beat_s(3), 392.00, 0.0, -18.0)
+    track.add_harmonic_tick(g.beat_s(4), 523.25, 0.15, -19.0)
+    track.add_harmonic_tick(g.beat_s(6), 130.81, -0.25, -15.0)
+    track.add_harmonic_tick(g.beat_s(6), 196.00, 0.25, -16.0)
+    track.add_harmonic_tick(g.beat_s(6), 261.63, 0.0, -16.0)
+    track.add_harmonic_tick(g.beat_s(8), 523.25, -0.45, -16.0)
+    track.add_harmonic_tick(g.beat_s(9), 587.33, -0.22, -16.0)
+    track.add_harmonic_tick(g.beat_s(10), 659.25, 0.0, -16.0)
+    track.add_harmonic_tick(g.beat_s(11), 783.99, 0.22, -16.0)
+    track.add_harmonic_tick(g.beat_s(12), 880.00, 0.45, -15.0)
+    track.add_harmonic_tick(g.beat_s(14), 392.00, -0.2, -19.0)
+    track.add_harmonic_tick(g.beat_s(16), 329.63, 0.2, -19.0)
+    track.add_anticipation_riser(g.beat_s(20), 1.0, -25.0)
+    track.add_cinema_impact(g.beat_s(20), 1.0, -20.0)
+    track.add_harmonic_tick(g.beat_s(20), 261.63, -0.25, -14.0)
+    track.add_harmonic_tick(g.beat_s(20), 392.00, 0.25, -15.0)
+    track.add_harmonic_tick(g.beat_s(21), 523.25, 0.0, -15.0)
+    bloodshot.write_wav_i16(path, track.master_clean(-20.5, -2.5))?
+    bloodshot.Scene<Mapa> {
+        title: "Estrategia de Transición Energética Justa — Asturias (mapa)"
+        duration_ns: g.beat_ns(24), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(30u32),
+            shutter_samples: bloodshot.SubSamples(2u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Mapa {
+            detalle,
+            principado_w: bloodshot.exact_advance("Principado de Asturias", 21.0, ui.FACE_MEDIUM)
+            faen_w: bloodshot.exact_advance("FAEN", 24.0, ui.FACE_MEDIUM)
+        }
+        auto_glide: true, audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn marcos_estrategia_mapa_scene() -> bloodshot.Scene<Mapa> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    build_scene("target/marcos_estrategia_mapa.wav", 1.0)?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let detalle = params.float(bloodshot.FloatParam {
+            name: "detalle", domain: .Look, initial: 1.0, min: 0.4, max: 1.4
+            help: "Grid, hatch and contour line intensity"
+        })?
+        match params.finish()? {
+            .Some(opts) => {
+                let tmp_dir = std.sys.temp_dir()
+                let (pid, nonce) = std.sys.Fs.temp_seed("marcos-estrategia-mapa")
+                let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-marcos-mapa-${pid}-${nonce}.wav")
+                defer { std.sys.Fs.remove(wav) ?? () }
+                bloodshot.run_scene_cli(build_scene(wav, detalle.to_f32())?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Estrategia Asturias mapa: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(marcos_estrategia_mapa_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Estrategia Asturias mapa: ${e.detail}"); 1u8 }
+        }
+    }
+}

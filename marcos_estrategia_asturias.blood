@@ -1,0 +1,436 @@
+/// Estrategia de Transicion Energetica Justa - Asturias. Presentacion institucional
+/// reconstruida vectorialmente desde la portada: red, montanas, mar, aerogeneradores,
+/// paneles solares y cierre como portada. 960 x 540 puntos, sonido sintetizado.
+namespace bloodshot.marcos_estrategia_asturias
+
+priv const PAPER: ui.Color = ui.Color.srgb(248u8, 250u8, 252u8, 1.0)
+priv const CREAM: ui.Color = ui.Color.srgb(244u8, 242u8, 230u8, 1.0)
+priv const LIME: ui.Color = ui.Color.srgb(196u8, 224u8, 96u8, 1.0)
+priv const CYAN: ui.Color = ui.Color.srgb(96u8, 216u8, 255u8, 1.0)
+priv const GOLD: ui.Color = ui.Color.srgb(255u8, 205u8, 92u8, 1.0)
+priv const INK: ui.Color = ui.Color.srgb(6u8, 34u8, 66u8, 1.0)
+
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+
+priv fn hash01(n: u32) -> f32 {
+    let x = ((n % 10000u32) * 40503u32 + (n % 97u32) * 7919u32) % 10000u32
+    x.to_f32() / 10000.0
+}
+
+priv fn lerp(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+
+priv fn ease_out(u: f32) -> f32 {
+    let v = 1.0 - u
+    1.0 - v * v * v
+}
+
+/// Back-out with a small overshoot, so the axis pills land with weight.
+priv fn ease_back(u: f32) -> f32 {
+    let v = u - 1.0
+    1.0 + 2.2 * v * v * v + 1.2 * v * v
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn poly(mut stage: bloodshot.Stage, pts: [ui.canvas.Pt], ink: ui.Color, alpha: f32) {
+    stage.fill_polygon(pts, ink, alpha)
+}
+
+priv fn quad(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, alpha: f32) {
+    poly(mut stage, [pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)], ink, alpha)
+}
+
+/// Thick segment as a quad, for network lines, masts, rules and wave marks.
+priv fn seg(mut stage: bloodshot.Stage, ax: f32, ay: f32, bx: f32, by: f32, w: f32, ink: ui.Color, alpha: f32) {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    if len > 0.5 {
+        let px = -dy / len * w * 0.5
+        let py = dx / len * w * 0.5
+        poly(mut stage, [pt(ax + px, ay + py), pt(bx + px, by + py), pt(bx - px, by - py), pt(ax - px, ay - py)], ink, alpha)
+    }
+}
+
+/// Disc as a polygon, so it composites above the sky/mountain triangles
+/// (panel quads would sink beneath them).
+priv fn disc(mut stage: bloodshot.Stage, x: f32, y: f32, r: f32, ink: ui.Color, alpha: f32) {
+    if r > 0.25 && alpha > 0.004 {
+        let pts: Vec<ui.canvas.Pt> = []
+        for i in 0..24u32 {
+            let a = i.to_f32() * 6.2831855 / 24.0
+            pts.push(pt(x + std.f32.cos(a) * r, y + std.f32.sin(a) * r))
+        }
+        stage.fill_polygon(pts, ink, alpha)
+    }
+}
+
+priv fn text(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, body: str,
+             x: f32, y: f32, size: f32, ink: ui.Color) {
+    bloodshot.draw_text_spec(mut view, mut stage, key, body,
+        bloodshot.TextSpec { x, y, size_pt: size, face: ui.FACE_MEDIUM, ink })
+}
+
+/// One wind turbine: mast, hub and three tapered blades turning with the clock.
+priv fn turbine(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str,
+                x: f32, base_y: f32, hub_y: f32, blade: f32, angle: f32, ink: ui.Color, alpha: f32) {
+    seg(mut stage, x, base_y, x, hub_y, 3.2, ink, alpha)
+    for b in 0..3u32 {
+        let a = angle + b.to_f32() * 2.0943952
+        let tx = x + std.f32.cos(a) * blade
+        let ty = hub_y + std.f32.sin(a) * blade
+        let px = -std.f32.sin(a) * blade * 0.10
+        let py = std.f32.cos(a) * blade * 0.10
+        poly(mut stage, [pt(x + px, hub_y + py), pt(tx, ty), pt(x - px, hub_y - py)], ink, alpha)
+    }
+    disc(mut stage, x, hub_y, 3.4, ink, alpha)
+}
+
+@derive(Copy)
+pub struct Estrategia {
+    pub glow: f32
+    pub ejes_w: [f32; 5]
+    pub ejes_linea_w: f32
+    pub principado_w: f32
+    pub faen_w: f32
+}
+
+impl bloodshot.Painter for Estrategia {
+    fn draw(r: Estrategia, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns
+        let sec = bloodshot.secs(t)
+        // Choreography: dawn + network (0-2.2s), title (1.6-4s), axes (4.4-6.4s),
+        // cover reconstruction (7-8.6s), hold to 10s.
+        let dawn = ease_out(bloodshot.ramp(t, 0, bloodshot.ms(2200)))
+        let net = ease_out(bloodshot.ramp(t, bloodshot.ms(300), bloodshot.ms(1900)))
+        let cover = ease_out(bloodshot.ramp(t, bloodshot.ms(7000), bloodshot.ms(1600)))
+        let root_st = v.style(ui.Style {})
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.04, bloom_threshold: 0.78, bloom_intensity: 0.10
+                bloom_radius_px: 24.0, vignette: 0.14
+            })
+            stage.bleed_begin(v)
+
+            // Sky: deep dawn blue opening into the cover blue.
+            let sky_top = bloodshot.mix_color(ui.Color.srgb(4u8, 26u8, 64u8, 1.0),
+                ui.Color.srgb(0u8, 80u8, 158u8, 1.0), cover)
+            let sky_bot = bloodshot.mix_color(ui.Color.srgb(8u8, 84u8, 140u8, 1.0),
+                ui.Color.srgb(10u8, 110u8, 188u8, 1.0), cover)
+            stage.fill_quad_gradient(pt(0.0, 0.0), pt(960.0, 0.0), pt(960.0, 540.0), pt(0.0, 540.0),
+                sky_top, sky_top, sky_bot, sky_bot, 1.0)
+
+            // Sunrise glow on the right, settling behind the cover diagonal.
+            let sun_x = 786.0
+            let sun_y = lerp(330.0, 196.0, dawn)
+            let sun_a = dawn * (1.0 - cover * 0.88) * r.glow
+            disc(mut stage, sun_x, sun_y, 124.0, GOLD, 0.035 * sun_a)
+            disc(mut stage, sun_x, sun_y, 88.0, GOLD, 0.055 * sun_a)
+            disc(mut stage, sun_x, sun_y, 58.0, GOLD, 0.09 * sun_a)
+            disc(mut stage, sun_x, sun_y, 30.0, bloodshot.mix_color(GOLD, PAPER, 0.55), 0.92 * sun_a)
+            // Light beams sweeping from the sun across the network.
+            let beam = bloodshot.ramp(t, bloodshot.ms(500), bloodshot.ms(2400))
+            stage.shader(bloodshot.gpu.optical_beam_rect(500.0, 196.0, 286.0, 96.0),
+                bloodshot.gpu.ShaderKind.beam(beam, 1.0, CYAN), sec, 0.22 * beam * (1.0 - cover))
+
+            // Energy network: nodes and links drawing themselves over the sky.
+            let nodes = [pt(520.0, 120.0), pt(640.0, 76.0), pt(770.0, 110.0), pt(888.0, 70.0),
+                         pt(580.0, 220.0), pt(716.0, 196.0), pt(852.0, 238.0), pt(922.0, 160.0),
+                         pt(648.0, 300.0), pt(800.0, 318.0)]
+            let links = [[0u32, 1u32], [1u32, 2u32], [2u32, 3u32], [0u32, 4u32], [1u32, 5u32],
+                         [2u32, 5u32], [3u32, 7u32], [4u32, 5u32], [5u32, 6u32], [6u32, 7u32],
+                         [4u32, 8u32], [5u32, 8u32], [6u32, 9u32], [8u32, 9u32], [5u32, 9u32]]
+            let lit = bloodshot.ramp(t, clock().beat_ns(4), bloodshot.ms(400))
+            let net_a = net * (1.0 - cover) * (0.45 + 0.55 * lit)
+            for i in 0..15u32 {
+                let a = nodes[links[i][0]]
+                let b = nodes[links[i][1]]
+                let u = ease_out(bloodshot.ramp(t, bloodshot.ms(300u64 + i.to_u64() * 110u64), bloodshot.ms(700)))
+                seg(mut stage, a.x, a.y, lerp(a.x, b.x, u), lerp(a.y, b.y, u), 1.3, CYAN, 0.42 * net_a)
+            }
+            for i in 0..10u32 {
+                let pulse = 0.65 + 0.35 * std.f32.sin(sec * 2.4 + i.to_f32() * 1.7)
+                disc(mut stage, nodes[i].x, nodes[i].y, 3.0 + pulse * 1.6, CYAN, 0.85 * net_a)
+                disc(mut stage, nodes[i].x, nodes[i].y, 1.6, PAPER, 0.9 * net_a)
+            }
+
+            // Contact (Copper Relay): an energy orb accelerates along the network
+            // into the hub; the touch at beat 4 lights the whole grid at once.
+            let hit = clock().beat_ns(4)
+            let travel = bloodshot.ramp(t, bloodshot.ms(900), bloodshot.ms(1100))
+            let orb_x = lerp(468.0, 716.0, travel * travel)
+            let orb_y = lerp(288.0, 196.0, travel * travel)
+            let orb_a = (1.0 - bloodshot.ramp(t, hit, bloodshot.ms(120))) * (1.0 - cover)
+            disc(mut stage, orb_x, orb_y, 17.0, GOLD, 0.22 * orb_a)
+            disc(mut stage, orb_x, orb_y, 7.5, GOLD, 0.95 * orb_a)
+            disc(mut stage, orb_x, orb_y, 3.2, PAPER, orb_a)
+            let ring_u = bloodshot.ramp(t, hit, bloodshot.ms(950))
+            let ring_r = 12.0 + (1.0 - (1.0 - ring_u) * (1.0 - ring_u)) * 150.0
+            let ring_a = if t < hit { 0.0 } else { (1.0 - ring_u) * 0.75 * (1.0 - cover) }
+            for i in 0..40u32 {
+                let a0 = i.to_f32() * 6.2831855 / 40.0
+                let a1 = (i + 1u32).to_f32() * 6.2831855 / 40.0
+                seg(mut stage, 716.0 + std.f32.cos(a0) * ring_r, 196.0 + std.f32.sin(a0) * ring_r,
+                    716.0 + std.f32.cos(a1) * ring_r, 196.0 + std.f32.sin(a1) * ring_r,
+                    3.0 * (1.0 - ring_u) + 0.6, GOLD, ring_a)
+            }
+            // Wind particles drifting right.
+            for i in 0..46u32 {
+                let speed = 26.0 + hash01(i + 31u32) * 44.0
+                let x = -16.0 + hash01(i + 7u32) * 860.0 + sec * speed * 0.32
+                let y = 60.0 + hash01(i + 71u32) * 330.0 + std.f32.sin(sec * 0.9 + i.to_f32()) * 6.0
+                disc(mut stage, x, y, 1.1 + hash01(i + 97u32) * 1.8, PAPER,
+                    0.30 * dawn * (1.0 - cover * 0.6) * ui.clamp01((944.0 - x) / 90.0) * ui.clamp01((x + 16.0) / 40.0))
+            }
+
+            // Cream cover diagonal sweeping up, with its lime edge.
+            let diag_l = lerp(575.0, 372.0, cover)
+            let diag_r = lerp(575.0, 166.0, cover)
+            poly(mut stage, [pt(0.0, diag_l), pt(960.0, diag_r), pt(960.0, 540.0), pt(0.0, 540.0)],
+                CREAM, cover)
+            seg(mut stage, 0.0, diag_l, 960.0, diag_r, 5.0, LIME, cover)
+
+            // Mountain layers rising, colours opening from dawn silhouettes to the
+            // pale blues and greens of the printed cover.
+            let rise = (1.0 - dawn) * 90.0
+            let m1 = bloodshot.mix_color(ui.Color.srgb(16u8, 62u8, 96u8, 1.0),
+                ui.Color.srgb(196u8, 220u8, 222u8, 1.0), cover)
+            poly(mut stage, [pt(0.0, 540.0), pt(0.0, 402.0 + rise), pt(150.0, 348.0 + rise),
+                pt(300.0, 396.0 + rise), pt(455.0, 336.0 + rise), pt(610.0, 392.0 + rise),
+                pt(760.0, 342.0 + rise), pt(960.0, 398.0 + rise), pt(960.0, 540.0)], m1, 0.85)
+            let m2 = bloodshot.mix_color(ui.Color.srgb(12u8, 84u8, 92u8, 1.0),
+                ui.Color.srgb(150u8, 198u8, 200u8, 1.0), cover)
+            poly(mut stage, [pt(0.0, 540.0), pt(0.0, 448.0 + rise), pt(170.0, 392.0 + rise),
+                pt(330.0, 440.0 + rise), pt(500.0, 386.0 + rise), pt(665.0, 438.0 + rise),
+                pt(820.0, 394.0 + rise), pt(960.0, 442.0 + rise), pt(960.0, 540.0)], m2, 0.92)
+            let m3 = bloodshot.mix_color(ui.Color.srgb(14u8, 96u8, 70u8, 1.0),
+                ui.Color.srgb(168u8, 196u8, 110u8, 1.0), cover)
+            poly(mut stage, [pt(0.0, 540.0), pt(0.0, 486.0 + rise), pt(200.0, 438.0 + rise),
+                pt(390.0, 482.0 + rise), pt(575.0, 432.0 + rise), pt(750.0, 480.0 + rise),
+                pt(960.0, 446.0 + rise), pt(960.0, 540.0)], m3, 1.0)
+            // Network echo over the hills, as on the cover.
+            let hill_a = 0.35 * dawn
+            seg(mut stage, 180.0, 452.0 + rise, 420.0, 408.0 + rise, 1.1, PAPER, hill_a)
+            seg(mut stage, 420.0, 408.0 + rise, 640.0, 446.0 + rise, 1.1, PAPER, hill_a)
+            seg(mut stage, 640.0, 446.0 + rise, 850.0, 414.0 + rise, 1.1, PAPER, hill_a)
+            disc(mut stage, 180.0, 452.0 + rise, 3.0, PAPER, hill_a + 0.2 * dawn)
+            disc(mut stage, 420.0, 408.0 + rise, 3.0, PAPER, hill_a + 0.2 * dawn)
+            disc(mut stage, 640.0, 446.0 + rise, 3.0, PAPER, hill_a + 0.2 * dawn)
+            disc(mut stage, 850.0, 414.0 + rise, 3.0, PAPER, hill_a + 0.2 * dawn)
+
+            // Solar panels on the right hill, glint travelling across them.
+            let pan_x = lerp(592.0, 636.0, cover)
+            let pan_y = lerp(414.0, 404.0, cover) + rise * 0.6
+            let pan_w = lerp(62.0, 52.0, cover)
+            let pan_a = ease_out(bloodshot.ramp(t, bloodshot.ms(1400), bloodshot.ms(900)))
+            for i in 0..4u32 {
+                let x = pan_x + i.to_f32() * (pan_w + 7.0)
+                let skew = 9.0
+                stage.fill_quad_gradient(pt(x + skew, pan_y), pt(x + pan_w + skew, pan_y),
+                    pt(x + pan_w, pan_y + 21.0), pt(x, pan_y + 21.0),
+                    ui.Color.srgb(70u8, 160u8, 230u8, 1.0), ui.Color.srgb(24u8, 84u8, 160u8, 1.0),
+                    ui.Color.srgb(16u8, 64u8, 128u8, 1.0), ui.Color.srgb(40u8, 120u8, 200u8, 1.0),
+                    pan_a)
+                seg(mut stage, x + pan_w * 0.5 + skew * 0.5, pan_y, x + pan_w * 0.5, pan_y + 21.0,
+                    1.2, PAPER, 0.45 * pan_a)
+            }
+            let glint_u = bloodshot.ramp(t, bloodshot.ms(2600), bloodshot.ms(5200))
+            let glint_x = pan_x + glint_u * (pan_w * 4.0 + 21.0)
+            disc(mut stage, glint_x, pan_y + 8.0, 7.0, PAPER, 0.35 * pan_a * (1.0 - glint_u * 0.4))
+            disc(mut stage, glint_x, pan_y + 8.0, 2.6, PAPER, 0.8 * pan_a)
+
+            // Sea strip and wave marks above the footer.
+            let sea_a = ease_out(bloodshot.ramp(t, bloodshot.ms(900), bloodshot.ms(1000)))
+            quad(mut stage, 0.0, 452.0, 960.0, lerp(88.0, 40.0, cover), ui.Color.srgb(64u8, 168u8, 198u8, 1.0),
+                sea_a * lerp(0.55, 1.0, cover))
+            for i in 0..14u32 {
+                let wx = 36.0 + i.to_f32() * 66.0 + std.f32.sin(sec * 1.3 + i.to_f32() * 2.1) * 7.0
+                let wy = 464.0 + (i % 2u32).to_f32() * 14.0
+                seg(mut stage, wx, wy, wx + 26.0, wy, 2.0, PAPER, 0.35 * sea_a)
+            }
+
+            // Turbines: large on the right at dawn, settling into the sea strip
+            // like the cover. Blades never stop turning.
+            let turb_ink = bloodshot.mix_color(PAPER, ui.Color.srgb(240u8, 248u8, 250u8, 1.0), cover)
+            let turb_a = ease_out(bloodshot.ramp(t, bloodshot.ms(1100), bloodshot.ms(1000)))
+            turbine(mut v, mut stage, "hub0", lerp(862.0, 150.0, cover), lerp(478.0, 492.0, cover),
+                lerp(356.0, 452.0, cover), lerp(46.0, 26.0, cover), sec * 1.9, turb_ink, turb_a)
+            turbine(mut v, mut stage, "hub1", lerp(922.0, 300.0, cover), lerp(486.0, 492.0, cover),
+                lerp(392.0, 452.0, cover), lerp(36.0, 26.0, cover), sec * 2.3 + 1.1, turb_ink, turb_a)
+            turbine(mut v, mut stage, "hub2", 450.0, 492.0, 452.0, 26.0, sec * 2.1 + 2.2,
+                turb_ink, turb_a * cover)
+
+            // Footer band of the reconstructed cover.
+            quad(mut stage, 0.0, 492.0, 960.0, 48.0, CREAM, cover)
+
+            // ---- Type ----
+            let label_in = ease_out(bloodshot.ramp(t, bloodshot.ms(500), bloodshot.ms(800)))
+            text(mut v, mut stage, "label", "REVISIÓN 2026 · HORIZONTE 2035",
+                lerp(70.0, 56.0, cover), lerp(42.0, 30.0, cover), 16.0,
+                bloodshot.with_alpha(PAPER, label_in * 0.92))
+
+            let title_x = lerp(70.0, 56.0, cover)
+            let title_size = 52.0
+            let line_gap = lerp(60.0, 58.0, cover)
+            let title_y = lerp(132.0, 52.0, cover)
+            let lines = ["Estrategia", "de Transición", "Energética Justa"]
+            for i in 0..3u32 {
+                let u = ease_out(bloodshot.ramp(t, bloodshot.ms(2050u64 + i.to_u64() * 420u64), bloodshot.ms(850)))
+                bloodshot.draw_masked_rise(mut v, mut stage, "title$i", lines[i],
+                    title_x, title_y + i.to_f32() * line_gap, title_size, ui.FACE_MEDIUM,
+                    PAPER, u, title_size * 0.85, 0.0)
+            }
+            let ast_in = ease_out(bloodshot.ramp(t, bloodshot.ms(3450), bloodshot.ms(800)))
+            let ast_y = lerp(330.0, 226.0, cover)
+            bloodshot.draw_masked_rise(mut v, mut stage, "asturias", "Asturias", title_x,
+                ast_y, 38.0, ui.FACE_MEDIUM,
+                bloodshot.mix_color(LIME, PAPER, cover * 0.85),
+                ast_in, 34.0, 0.0)
+            let rule_u = ease_out(bloodshot.ramp(t, bloodshot.ms(3850), bloodshot.ms(700)))
+            seg(mut stage, title_x, ast_y + 52.0,
+                title_x + 150.0 * rule_u, ast_y + 52.0, 3.0, LIME, ast_in)
+
+            // Five axes as pills, staggering in, then yielding to the cover line.
+            let ejes = ["Renovables", "Eficiencia", "Electrificación", "Gases renovables", "Empleo"]
+            let pill_x0 = 70.0
+            let pill_cursor = pill_x0
+            for i in 0..5u32 {
+                let raw = bloodshot.ramp(t, bloodshot.ms(4500u64 + i.to_u64() * 500u64), bloodshot.ms(450))
+                let u = ease_out(raw)
+                let w = r.ejes_w[i] + 30.0
+                let a = u * (1.0 - cover)
+                let y = 444.0 + (1.0 - ease_back(raw)) * 26.0
+                // Pill body as a polygon so it sits above the sea/mountain tris.
+                let px = pill_cursor
+                poly(mut stage, [pt(px + 12.0, y), pt(px + w - 12.0, y), pt(px + w, y + 12.0),
+                    pt(px + w, y + 24.0), pt(px + w - 12.0, y + 36.0), pt(px + 12.0, y + 36.0),
+                    pt(px, y + 24.0), pt(px, y + 12.0)],
+                    ui.Color.srgb(5u8, 42u8, 84u8, 1.0), 0.94 * a)
+                seg(mut stage, px + 12.0, y + 1.0, px + w - 12.0, y + 1.0, 1.8, LIME, 0.9 * a)
+                seg(mut stage, px + 12.0, y + 35.0, px + w - 12.0, y + 35.0, 1.8, LIME, 0.9 * a)
+                poly(mut stage, [pt(px + 17.0, y + 13.5), pt(px + 21.5, y + 18.0),
+                    pt(px + 17.0, y + 22.5), pt(px + 12.5, y + 18.0)], LIME, a)
+                text(mut v, mut stage, "pill-text$i", ejes[i], pill_cursor + 26.0, y + 8.0, 17.0,
+                    bloodshot.with_alpha(PAPER, a))
+                pill_cursor = pill_cursor + w + 10.0
+            }
+            // Cover axes lines under Asturias, kept on the blue field.
+            text(mut v, mut stage, "ejes-linea-1",
+                "Renovables · Eficiencia · Electrificación",
+                title_x, ast_y + 62.0, 14.0, bloodshot.with_alpha(PAPER, ui.clamp01((cover - 0.55) / 0.45) * 0.97))
+            text(mut v, mut stage, "ejes-linea-2",
+                "Gases renovables · Empleo",
+                title_x, ast_y + 84.0, 14.0, bloodshot.with_alpha(PAPER, ui.clamp01((cover - 0.55) / 0.45) * 0.97))
+
+            // Sober telemetry: the horizon counter 2026 -> 2035.
+            let year_u = bloodshot.ramp(t, bloodshot.ms(2000), bloodshot.ms(6600))
+            let year = 2026u32 + (year_u * 9.999).to_u32()
+            poly(mut stage, [pt(824.0, 26.0), pt(916.0, 26.0), pt(916.0, 82.0), pt(824.0, 82.0)],
+                ui.Color.srgb(5u8, 42u8, 84u8, 1.0), 0.55 * label_in * (1.0 - cover * 0.35))
+            text(mut v, mut stage, "year", "${year}", 836.0, 34.0, 30.0,
+                bloodshot.with_alpha(PAPER, label_in * (1.0 - cover * 0.2)))
+            seg(mut stage, 836.0, 74.0, 836.0 + 68.0 * year_u, 74.0, 3.0, LIME,
+                label_in * (1.0 - cover * 0.35))
+
+            // Footer marks, approximate text only.
+            text(mut v, mut stage, "principado", "Principado de Asturias", 56.0, 503.0, 21.0,
+                bloodshot.with_alpha(INK, ui.clamp01((cover - 0.55) / 0.45)))
+            seg(mut stage, 56.0, 500.0, 56.0 + r.principado_w, 500.0, 2.0,
+                ui.Color.srgb(0u8, 140u8, 180u8, 1.0), cover)
+            text(mut v, mut stage, "faen", "FAEN", 904.0 - r.faen_w, 502.0, 24.0,
+                bloodshot.with_alpha(ui.Color.srgb(20u8, 82u8, 68u8, 1.0), ui.clamp01((cover - 0.55) / 0.45)))
+            stage.bleed_end(v)
+        }
+    }
+}
+
+priv fn build_scene(path: str, glow: f32) -> bloodshot.Scene<Estrategia> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Amanecer")
+    seq.seek(g.beat_ns(4))
+    let _ = seq.beat("Titulo")
+    seq.seek(g.beat_ns(9))
+    let _ = seq.beat("Ejes")
+    seq.seek(g.beat_ns(14))
+    let _ = seq.beat("Portada")
+    seq.seek(g.beat_ns(20))
+    let track = audio.sfx.Track.new(g.beat_ns(20), 48000u32)
+    // Sober epic arc: riser into a low chord, pentatonic ticks for the five axes,
+    // final rise and a soft impact as the cover lands.
+    track.add_anticipation_riser(g.beat_s(4), 1.6, -26.0)
+    track.add_harmonic_tick(g.beat_s(4), 130.81, -0.3, -15.0)
+    track.add_harmonic_tick(g.beat_s(4), 196.00, 0.3, -16.0)
+    track.add_harmonic_tick(g.beat_s(5), 261.63, -0.2, -15.0)
+    track.add_harmonic_tick(g.beat_s(6), 329.63, 0.2, -15.0)
+    track.add_harmonic_tick(g.beat_s(7), 392.00, 0.0, -14.0)
+    track.add_harmonic_tick(g.beat_s(9), 523.25, -0.45, -16.0)
+    track.add_harmonic_tick(g.beat_s(10), 587.33, -0.22, -16.0)
+    track.add_harmonic_tick(g.beat_s(11), 659.25, 0.0, -16.0)
+    track.add_harmonic_tick(g.beat_s(12), 783.99, 0.22, -16.0)
+    track.add_harmonic_tick(g.beat_s(13), 880.00, 0.45, -15.0)
+    track.add_anticipation_riser(g.beat_s(17), 1.4, -24.0)
+    track.add_cinema_impact(g.beat_s(17), 1.0, -19.0)
+    track.add_harmonic_tick(g.beat_s(17), 261.63, -0.25, -14.0)
+    track.add_harmonic_tick(g.beat_s(17), 392.00, 0.25, -15.0)
+    track.add_harmonic_tick(g.beat_s(18), 523.25, 0.0, -15.0)
+    bloodshot.write_wav_i16(path, track.master_clean(-20.5, -2.5))?
+    bloodshot.Scene<Estrategia> {
+        title: "Estrategia de Transición Energética Justa — Asturias"
+        duration_ns: g.beat_ns(20), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(8u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        rig: Estrategia {
+            glow,
+            ejes_w: [
+                bloodshot.exact_advance("Renovables", 17.0, ui.FACE_MEDIUM),
+                bloodshot.exact_advance("Eficiencia", 17.0, ui.FACE_MEDIUM),
+                bloodshot.exact_advance("Electrificación", 17.0, ui.FACE_MEDIUM),
+                bloodshot.exact_advance("Gases renovables", 17.0, ui.FACE_MEDIUM),
+                bloodshot.exact_advance("Empleo", 17.0, ui.FACE_MEDIUM),
+            ]
+            ejes_linea_w: bloodshot.exact_advance(
+                "Renovables · Eficiencia · Electrificación · Gases renovables · Empleo", 15.5, ui.FACE_MEDIUM)
+            principado_w: bloodshot.exact_advance("Principado de Asturias", 21.0, ui.FACE_MEDIUM)
+            faen_w: bloodshot.exact_advance("FAEN", 24.0, ui.FACE_MEDIUM)
+        }
+        auto_glide: true, audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn marcos_estrategia_asturias_scene() -> bloodshot.Scene<Estrategia> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    build_scene("target/marcos_estrategia_asturias.wav", 1.0)?
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let glow = params.float(bloodshot.FloatParam {
+            name: "glow", domain: .Look, initial: 1.0, min: 0.2, max: 2.0
+            help: "Sunrise glow intensity"
+        })?
+        match params.finish()? {
+            .Some(opts) => {
+                let tmp_dir = std.sys.temp_dir()
+                let (pid, nonce) = std.sys.Fs.temp_seed("marcos-estrategia-asturias")
+                let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-marcos-estrategia-${pid}-${nonce}.wav")
+                defer { std.sys.Fs.remove(wav) ?? () }
+                bloodshot.run_scene_cli(build_scene(wav, glow.to_f32())?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Estrategia Asturias: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(marcos_estrategia_asturias_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Estrategia Asturias: ${e.detail}"); 1u8 }
+        }
+    }
+}
